@@ -172,6 +172,7 @@ T, ModeDisplay = (function()
         ["tab.combat"] = { en = "Combat", es = "Combate", zh = "战斗" },
         ["tab.config"] = { en = "Config", es = "Configuración", zh = "配置" },
         ["tab.craft"] = { en = "Misc", es = "Extras", zh = "其他" },
+        ["tab.enchant"] = { en = "Enchant", es = "Encantamientos", zh = "附魔" },
         ["tab.main"] = { en = "Leviathan", es = "Leviathan", zh = "利维坦" },
         ["tab.perf"] = { en = "Performance", es = "Rendimiento", zh = "性能" },
         ["tab.status"] = { en = "Leviathan", es = "Leviathan", zh = "利维坦" },
@@ -276,7 +277,6 @@ if _G.BoatHeight == nil then _G.BoatHeight = _G.BoatLockY end
 if _G.BoatSpeed == nil then _G.BoatSpeed = 250 end
 if _G.PlayerTweenSpeed == nil then _G.PlayerTweenSpeed = 275 end
 if _G.AutoCraftScrolls == nil then _G.AutoCraftScrolls = false end
-if _G.AutoCraftCombo == nil then _G.AutoCraftCombo = false end
 if _G.EnchantOverlay == nil then _G.EnchantOverlay = false end
 if _G.CraftQuality == nil then _G.CraftQuality = "None" end
 if _G.AutoRandomFruit == nil then _G.AutoRandomFruit = false end
@@ -304,6 +304,8 @@ if _G.WebhookSendHeartGot == nil then _G.WebhookSendHeartGot = false end
 if _G.WebhookSendLowPlayers == nil then _G.WebhookSendLowPlayers = false end
 if _G.WebhookSendStats == nil then _G.WebhookSendStats = false end
 if _G.AutoTeamMarines == nil then _G.AutoTeamMarines = true end
+if _G.NeedyOnly == nil then _G.NeedyOnly = false end
+if _G.ShareInventory == nil then _G.ShareInventory = true end
 local Character = LocalPlayer.Character
 local HD = Character and Character:FindFirstChild("Humanoid")
 local HRP = Character and Character:FindFirstChild("HumanoidRootPart")
@@ -594,7 +596,6 @@ local ConfigKeys = {
     "AutoCraftScrolls",
     "CraftQuality",
     "AutoRandomFruit",
-    "AutoCraftCombo",
     "EnchantOverlay",
     "AutoStoreFruits",
     "EnchantWeapon",
@@ -618,6 +619,8 @@ local ConfigKeys = {
     "WebhookSendLowPlayers",
     "WebhookSendStats",
     "AutoTeamMarines",
+    "NeedyOnly",
+    "ShareInventory",
     "ShowInfoUI",
 }
 local function EnsureConfigFolder()
@@ -3831,7 +3834,10 @@ local function WaitForTeammates(boat, DriverSeat, ShouldStop, FightEvents, NoReb
         else
             FarStart = nil
         end
-        local Mob, Root, Skill = SeaAPI.Sea_Mob()
+        local Mob, Root, Skill = nil, nil, false
+        if _G.RJR_NeedyAllows() then
+            Mob, Root, Skill = SeaAPI.Sea_Mob()
+        end
         if FightEvents and Mob and Root then
             SetStatus("Mientras espero, farmeo: " .. Mob.Name)
             if not Unseat() then
@@ -3962,7 +3968,11 @@ local function CaptainFarmPhase()
         end
         if os.clock() - LastMobCheck >= 0.2 then
             LastMobCheck = os.clock()
-            Mob, Root, Skill = SeaAPI.Sea_Mob(1500, Fought)
+            if _G.RJR_NeedyAllows() then
+                Mob, Root, Skill = SeaAPI.Sea_Mob(1500, Fought)
+            else
+                Mob, Root, Skill = nil, nil, false
+            end
         end
         if Mob and Root then
             SetStatus("Farmeo marino: peleando a pie")
@@ -4218,7 +4228,7 @@ local function CaptainHuntPhase()
                 SetStatus("Buscando al Leviathan: sigo navegando")
             end
         end
-        if _G.HuntFightEvents and os.clock() - LastMobCheck >= 0.5 then
+        if _G.HuntFightEvents and os.clock() - LastMobCheck >= 0.5 and _G.RJR_NeedyAllows() then
             LastMobCheck = os.clock()
             local Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
             if Mob and Root then
@@ -4551,6 +4561,26 @@ local function StartFollower()
                     SeaAPI.FightLeviathan(CaptainBackOnBoat, 10)
                     return
                 end
+                if boat and CaptainOn and _G.NeedyOnly and _G.RJR_NeedyDecision() == "fight" then
+                    _G.RJR_NStuck = _G.RJR_NStuck or setmetatable({}, { __mode = "k" })
+                    local NMob, NRoot, NSkill = SeaAPI.Sea_Mob(1500, _G.RJR_NStuck)
+                    if NMob and NRoot then
+                        if IsOnCaptainBoat(boat) and not Unseat() then
+                            SetStatus("Me faltan materiales y no pude bajarme: reintento")
+                            return
+                        end
+                        SetStatus("Me faltan materiales: peleo " .. NMob.Name)
+                        SeaAPI.FightSeaEvent(NMob, NRoot, NSkill, function()
+                            local MapN = workspace:FindFirstChild("Map")
+                            return SeaAPI.Leviathan_SegmentsExist() or (MapN and MapN:FindFirstChild("LeviathanGate")) ~= nil
+                                or not _G.RJR_NeedyAllows()
+                        end)
+                        if SeaAPI.Sea_MobStillAlive(NMob) then
+                            _G.RJR_NStuck[NMob] = true
+                        end
+                        return
+                    end
+                end
                 if boat and CaptainOn then
                     if not IsOnCaptainBoat(boat) then
                         FollowerBoardSeat(boat)
@@ -4559,7 +4589,9 @@ local function StartFollower()
                     end
                 else
                     if boat and IsOnCaptainBoat(boat) then
-                        if not Unseat() then
+                        if _G.NeedyOnly and not _G.RJR_NeedyAllows() then
+                            SetStatus("No necesito materiales: espero sentado a que terminen")
+                        elseif not Unseat() then
                             SetStatus("El capitán bajó y yo no puedo: reintentando")
                         else
                             SetStatus("El capitán bajó: bajo también")
@@ -4611,7 +4643,10 @@ local function StartFollower()
                             end)
                         end
                     else
-                        local Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
+                        local Mob, Root, Skill = nil, nil, false
+                        if _G.RJR_NeedyAllows() then
+                            Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
+                        end
                         if Mob and Root then
                             SeaAPI.FightSeaEvent(Mob, Root, Skill, CaptainBackOnBoat)
                         else
@@ -4778,6 +4813,16 @@ local function BuildInfoUIContent()
             lines[#lines + 1] = "━━━━━━━━━━━━━━━━"
             for _, l in ipairs(_G.RJR_StatPairs()) do
                 lines[#lines + 1] = l
+            end
+        end
+    end)
+    pcall(function()
+        if _G.NeedyOnly and _G.RJR_NeedyDecision then
+            _G.RJR_NeedyDecision()
+            lines[#lines + 1] = "━━━━━━━━━━━━━━━━"
+            lines[#lines + 1] = tostring(_G.RJR_NeedyStatus or "-")
+            for _, d in ipairs(_G.RJR_OtherAccounts()) do
+                lines[#lines + 1] = tostring(d.name) .. ": " .. tostring(d.status or "-")
             end
         end
     end)
@@ -5597,6 +5642,32 @@ task.spawn(function()
                     CraftStatus = T("craft.status.error")
                     return
                 end
+                if Q == "Mythical 10 + Legendary 20" then
+                    local PLAN = {
+                        { Key = "MythicalScroll", Label = "Mythical Scroll", Goal = 10 },
+                        { Key = "LegendaryScroll", Label = "Legendary Scroll", Goal = 20 },
+                    }
+                    for _, step in ipairs(PLAN) do
+                        local have = tonumber(Etc[step.Key]) or 0
+                        if have < step.Goal then
+                            local rr = Recipes[step.Key]
+                            if not rr then
+                                CraftStatus = "Receta no encontrada: " .. step.Key
+                                return
+                            end
+                            local okC2, miss2 = CheckCraftRecipe(rr, Etc, Prog)
+                            if okC2 then
+                                TryCraft(step.Key)
+                                CraftStatus = step.Label .. ": fabricando (" .. (have + 1) .. "/" .. step.Goal .. ")"
+                            else
+                                CraftStatus = step.Label .. " " .. have .. "/" .. step.Goal .. ": " .. tostring(miss2)
+                            end
+                            return
+                        end
+                    end
+                    CraftStatus = "Meta lista: 10 Mythical y 20 Legendary en el inventario"
+                    return
+                end
                 local target
                 for _, c in ipairs(CraftQualityList) do
                     if c.Label == Q then
@@ -5623,70 +5694,166 @@ task.spawn(function()
         end
     end
 end)
-task.spawn(function()
-    -- Auto craft combo: primero hasta 10 Mythical Scroll y luego hasta 20 Legendary Scroll (segun el inventario)
-    local PLAN = {
-        { Key = "MythicalScroll", Label = "Mythical Scroll", Goal = 10 },
-        { Key = "LegendaryScroll", Label = "Legendary Scroll", Goal = 20 },
-    }
-    while true do
-        task.wait(3)
-        if _G.AutoCraftCombo then
-            pcall(function()
-                local Etc, Prog = GetCraftData()
-                local Recipes = GetCraftRecipes()
-                if not Etc or not Prog or not Recipes then
-                    _G.RJR_ComboStatus = "Error leyendo inventario/recetas"
-                    return
-                end
-                for _, step in ipairs(PLAN) do
-                    local have = tonumber(Etc[step.Key]) or 0
-                    if have < step.Goal then
-                        local r = Recipes[step.Key]
-                        if not r then
-                            _G.RJR_ComboStatus = "Receta no encontrada: " .. step.Key
-                            return
-                        end
-                        local okC, miss = CheckCraftRecipe(r, Etc, Prog)
-                        if okC then
-                            TryCraft(step.Key)
-                            _G.RJR_ComboStatus = step.Label .. ": fabricando (" .. (have + 1) .. "/" .. step.Goal .. ")"
-                        else
-                            _G.RJR_ComboStatus = step.Label .. " " .. have .. "/" .. step.Goal .. ": " .. tostring(miss)
-                        end
-                        return
+-- ===== Materiales ligados al auto craft: quien pelea eventos =====
+-- Usa la receta REAL que se esta fabricando (Mythical 10 + Legendary 20 o el pergamino elegido):
+--   faltan escamas -> "sit" (me quedo sentado) | escamas ok y falta otro material -> "fight"
+--   materiales completos o meta lista -> "done" (espero sentado) | sin filtro -> "free"
+_G.RJR_COMBO = "Mythical 10 + Legendary 20"
+_G.RJR_NeedyCache = { at = -1e9, decision = "free" }
+_G.RJR_ActiveCraft = function(Etc)
+    if not _G.AutoCraftScrolls then
+        return nil
+    end
+    local Q = _G.CraftQuality
+    if Q == _G.RJR_COMBO then
+        local PLAN = {
+            { Key = "MythicalScroll", Goal = 10, Label = "Mythical Scroll" },
+            { Key = "LegendaryScroll", Goal = 20, Label = "Legendary Scroll" },
+        }
+        for _, st in ipairs(PLAN) do
+            if (tonumber(Etc[st.Key]) or 0) < st.Goal then
+                return st.Key, st.Label, false
+            end
+        end
+        return nil, nil, true
+    end
+    for _, c in ipairs(CraftQualityList) do
+        if c.Label == Q then
+            return c.Key, c.Label, false
+        end
+    end
+    return nil
+end
+_G.RJR_NeedyDecision = function()
+    if not _G.NeedyOnly then
+        return "free"
+    end
+    local c = _G.RJR_NeedyCache
+    if os.clock() - c.at < 5 then
+        return c.decision
+    end
+    local decision, status = c.decision or "free", c.status
+    pcall(function()
+        local Etc = GetCraftData()
+        local Recipes = GetCraftRecipes()
+        if type(Etc) ~= "table" or type(Recipes) ~= "table" then
+            return
+        end
+        local key, label, finished = _G.RJR_ActiveCraft(Etc)
+        if finished then
+            decision, status = "done", "Meta lista: 10 Mythical y 20 Legendary. No peleo eventos"
+            return
+        end
+        if not key then
+            decision, status = "free", "Sin auto craft activo: sin filtro de materiales"
+            return
+        end
+        local r = Recipes[key]
+        if not r or type(r.Ingredients) ~= "table" then
+            decision, status = "free", "Receta no encontrada: " .. tostring(key)
+            return
+        end
+        local scaleShort, otherMissing
+        for k, v in pairs(r.Ingredients) do
+            if type(k) == "string" and type(v) == "number" then
+                local need = math.min(v, 99) -- la mochila guarda maximo 99
+                local have = tonumber(Etc[k]) or 0
+                if have < need then
+                    if string.find(string.lower(k), "scale", 1, true) then
+                        scaleShort = scaleShort or (k .. " " .. have .. "/" .. need)
+                    else
+                        otherMissing = otherMissing or (k .. " " .. have .. "/" .. need)
                     end
                 end
-                _G.RJR_ComboStatus = "Meta lista: 10 Mythical y 20 Legendary en el inventario"
-            end)
+            end
+        end
+        if scaleShort then
+            decision, status = "sit", label .. ": sin escamas suficientes (" .. scaleShort .. "), me quedo sentado"
+        elseif otherMissing then
+            decision, status = "fight", label .. ": me falta " .. otherMissing .. ", peleo eventos"
         else
-            _G.RJR_ComboStatus = "Desactivado"
+            decision, status = "done", label .. ": materiales completos, espero sentado"
+        end
+    end)
+    c.at, c.decision, c.status = os.clock(), decision, status
+    _G.RJR_NeedyStatus = status
+    return decision
+end
+_G.RJR_NeedyAllows = function()
+    local d = _G.RJR_NeedyDecision()
+    return d == "free" or d == "fight"
+end
+-- cada cuenta publica su estado en un archivo; las otras cuentas del mismo executor lo leen
+task.spawn(function()
+    local HttpService = game:GetService("HttpService")
+    local lp = game:GetService("Players").LocalPlayer
+    local file = "RJR_Inv_" .. lp.UserId .. ".json"
+    while true do
+        task.wait(15)
+        if _G.ShareInventory and _G.NeedyOnly and writefile then
+            pcall(function()
+                local d = _G.RJR_NeedyDecision()
+                writefile(file, HttpService:JSONEncode({
+                    uid = lp.UserId, name = lp.Name, t = os.time(),
+                    decision = d, status = _G.RJR_NeedyStatus,
+                }))
+            end)
         end
     end
 end)
+_G.RJR_OtherAccounts = function()
+    local out = {}
+    pcall(function()
+        if not (listfiles and readfile) then
+            return
+        end
+        local me = tostring(game:GetService("Players").LocalPlayer.UserId)
+        local okL, files = pcall(listfiles, "")
+        if not okL or type(files) ~= "table" then
+            okL, files = pcall(listfiles, ".")
+        end
+        if type(files) ~= "table" then
+            return
+        end
+        for _, path in ipairs(files) do
+            local uid = tostring(path):match("RJR_Inv_(%d+)%.json$")
+            if uid and uid ~= me then
+                local ok, d = pcall(function()
+                    return game:GetService("HttpService"):JSONDecode(readfile(path))
+                end)
+                if ok and type(d) == "table" and tonumber(d.t) and os.time() - d.t < 60 then
+                    out[#out + 1] = d
+                end
+            end
+        end
+    end)
+    return out
+end
+
 local FruitsBlackList = {}
 local LastRandomFruitAt = 0
 task.spawn(function()
     local RS = game:GetService("ReplicatedStorage")
     local Env = (getgenv and getgenv()) or _G
-    local FILE = "ziole_gacha_next.txt"
+    local UID = tostring(game:GetService("Players").LocalPlayer.UserId)
+    local FILE = "ziole_gacha_next_" .. UID .. ".txt"
     local COOLDOWN = 2 * 60 * 60 + 60
 
-    Env.ZioleLoopId = (Env.ZioleLoopId or 0) + 1
-    local myId = Env.ZioleLoopId
+    Env["ZioleLoopId_" .. UID] = (Env["ZioleLoopId_" .. UID] or 0) + 1
+    local myId = Env["ZioleLoopId_" .. UID]
 
-    if not Env.ZioleNextAt then
-        Env.ZioleNextAt = 0
+    if not Env["ZioleNextAt_" .. UID] then
+        Env["ZioleNextAt_" .. UID] = 0
         pcall(function()
             if isfile and isfile(FILE) then
-                Env.ZioleNextAt = tonumber(readfile(FILE)) or 0
+                Env["ZioleNextAt_" .. UID] = tonumber(readfile(FILE)) or 0
             end
         end)
     end
 
     local function save()
         pcall(function()
-            if writefile then writefile(FILE, tostring(Env.ZioleNextAt)) end
+            if writefile then writefile(FILE, tostring(Env["ZioleNextAt_" .. UID])) end
         end)
     end
 
@@ -5727,14 +5894,14 @@ task.spawn(function()
         return n
     end
 
-    aviso("Loop del gacha iniciado. Faltan " .. math.max(0, Env.ZioleNextAt - os.time()) .. "s")
+    aviso("Loop del gacha iniciado. Faltan " .. math.max(0, Env["ZioleNextAt_" .. UID] - os.time()) .. "s")
 
-    while Env.ZioleLoopId == myId do
+    while Env["ZioleLoopId_" .. UID] == myId do
         task.wait(1)
         if _G.AutoRandomFruit and HRP and HD and HD.Health > 0
-            and not Env.ZioleBusy and os.time() >= Env.ZioleNextAt then
-            Env.ZioleBusy = true
-            Env.ZioleNextAt = os.time() + COOLDOWN
+            and not Env["ZioleBusy_" .. UID] and os.time() >= Env["ZioleNextAt_" .. UID] then
+            Env["ZioleBusy_" .. UID] = true
+            Env["ZioleNextAt_" .. UID] = os.time() + COOLDOWN
             save()
 
             local antes = contarFrutas()
@@ -5751,7 +5918,7 @@ task.spawn(function()
                 if cd and cd.RequirementMet == false and cd.TimeEnds then
                     local t = cd.TimeEnds + 5
                     if t > os.time() then
-                        Env.ZioleNextAt = t
+                        Env["ZioleNextAt_" .. UID] = t
                         save()
                     end
                 end
@@ -5764,7 +5931,7 @@ task.spawn(function()
             aviso(reporte)
             pcall(function() setclipboard(reporte) end)
 
-            Env.ZioleBusy = false
+            Env["ZioleBusy_" .. UID] = false
         end
     end
 end)
@@ -5883,6 +6050,7 @@ local Tabs = {
     Combat   = Window:AddTab({ Title = T("tab.combat"), Icon = "swords" }),
     Perf     = Window:AddTab({ Title = T("tab.perf"), Icon = "activity" }),
     Extra    = Window:AddTab({ Title = T("tab.craft"), Icon = "package" }),
+    Enchant  = Window:AddTab({ Title = T("tab.enchant"), Icon = "sparkles" }),
     Webhook  = Window:AddTab({ Title = T("tab.webhook"), Icon = "link" }),
     Config   = Window:AddTab({ Title = T("tab.config"), Icon = "settings" }),
     Announce = Window:AddTab({ Title = T("tab.announcement"), Icon = "megaphone" }),
@@ -5904,6 +6072,7 @@ local TabKeys = {
     { tab = Tabs.Combat, key = "tab.combat" },
     { tab = Tabs.Perf, key = "tab.perf" },
     { tab = Tabs.Extra, key = "tab.craft" },
+    { tab = Tabs.Enchant, key = "tab.enchant" },
     { tab = Tabs.Webhook, key = "tab.webhook" },
     { tab = Tabs.Config, key = "tab.config" },
     { tab = Tabs.Announce, key = "tab.announcement" },
@@ -6537,7 +6706,11 @@ do
     })
 end
 do
-    local CraftPara = Tabs.Extra:AddParagraph({
+    local function XMsg(en, es)
+        return (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es") and es or en
+    end
+    local CraftSec = Tabs.Extra:AddSection(XMsg("Scroll crafting", "Craft de pergaminos"))
+    local CraftPara = CraftSec:AddParagraph({
         Title = T("craft.status"),
         Content = T("notstarted"),
     })
@@ -6553,7 +6726,7 @@ do
             end)
         end
     end)
-    Tabs.Extra:AddToggle("craft.auto", {
+    CraftSec:AddToggle("craft.auto", {
         Title = T("craft.auto"),
         Description = T("craft.auto.desc"),
         Default = _G.AutoCraftScrolls,
@@ -6562,10 +6735,10 @@ do
             SaveConfig()
         end,
     })
-    Tabs.Extra:AddDropdown("craft.quality", {
+    CraftSec:AddDropdown("craft.quality", {
         Title = T("craft.quality"),
         Description = T("craft.quality.desc"),
-        Values = { "None", "Common Scroll", "Rare Scroll", "Legendary Scroll", "Mythical Scroll" },
+        Values = { "None", "Common Scroll", "Rare Scroll", "Legendary Scroll", "Mythical Scroll", "Mythical 10 + Legendary 20" },
         Default = _G.CraftQuality,
         Multi = false,
         Callback = function(Value)
@@ -6573,32 +6746,27 @@ do
             SaveConfig()
         end,
     })
-    local ComboPara = Tabs.Extra:AddParagraph({
-        Title = "Auto craft Mythical + Legendary",
-        Content = "Desactivado",
-    })
-    task.spawn(function()
-        local lastCombo = nil
-        while task.wait(1) do
-            pcall(function()
-                local st = _G.RJR_ComboStatus or "Desactivado"
-                if st ~= lastCombo then
-                    lastCombo = st
-                    ComboPara:SetDesc(st)
-                end
-            end)
-        end
-    end)
-    Tabs.Extra:AddToggle("craft.combo", {
-        Title = "Auto craft: 10 Mythical y luego 20 Legendary",
-        Description = "Revisa el inventario: primero completa 10 Mythical Scroll, luego 20 Legendary Scroll",
-        Default = _G.AutoCraftCombo,
+    local FruitSec = Tabs.Extra:AddSection(XMsg("Fruit", "Fruta"))
+    FruitSec:AddToggle("craft.roll", {
+        Title = T("craft.roll"),
+        Description = "",
+        Default = _G.AutoRandomFruit,
         Callback = function(State)
-            _G.AutoCraftCombo = State
+            _G.AutoRandomFruit = State
             SaveConfig()
         end,
     })
-    Tabs.Extra:AddToggle("team.marines", {
+    FruitSec:AddToggle("craft.store", {
+        Title = T("craft.store"),
+        Description = "",
+        Default = _G.AutoStoreFruits,
+        Callback = function(State)
+            _G.AutoStoreFruits = State
+            SaveConfig()
+        end,
+    })
+    local AccountSec = Tabs.Extra:AddSection(XMsg("Account", "Cuenta"))
+    AccountSec:AddToggle("team.marines", {
         Title = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
             and "Elegir equipo Marines automáticamente" or "Auto Pick Marines Team",
         Description = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
@@ -6609,21 +6777,24 @@ do
             SaveConfig()
         end,
     })
-    Tabs.Extra:AddToggle("craft.roll", {
-        Title = T("craft.roll"),
-        Description = "",
-        Default = _G.AutoRandomFruit,
+    local MatSec = Tabs.Extra:AddSection(XMsg("Materials", "Materiales"))
+    MatSec:AddToggle("needy.only", {
+        Title = XMsg("Fight events only if my craft needs materials", "Pelear eventos solo si mi craft necesita materiales"),
+        Description = XMsg("Linked to Auto craft: not enough scales = stay seated; scales ok but another material missing = fight; everything ready = wait seated",
+            "Ligado al Auto craft: sin escamas suficientes me quedo sentado; con escamas y falta otro material peleo; con todo listo espero sentado"),
+        Default = _G.NeedyOnly,
         Callback = function(State)
-            _G.AutoRandomFruit = State
+            _G.NeedyOnly = State
+            _G.RJR_NeedyCache.at = -1e9
             SaveConfig()
         end,
     })
-    Tabs.Extra:AddToggle("craft.store", {
-        Title = T("craft.store"),
-        Description = "",
-        Default = _G.AutoStoreFruits,
+    MatSec:AddToggle("needy.share", {
+        Title = XMsg("Share my status with my other accounts", "Compartir mi estado con mis otras cuentas"),
+        Description = XMsg("Other accounts on this executor show it in the info panel", "Las otras cuentas de este executor lo ven en el panel de información"),
+        Default = _G.ShareInventory,
         Callback = function(State)
-            _G.AutoStoreFruits = State
+            _G.ShareInventory = State
             SaveConfig()
         end,
     })
@@ -6846,12 +7017,13 @@ do
                 end
             end)
         end
-        EnchantPara = Tabs.Extra:AddParagraph({
+        EnchantPara = Tabs.Enchant:AddParagraph({
             Title = T("enchant.status"),
             Content = T("notstarted"),
         })
         ParagraphKeys[#ParagraphKeys + 1] = { element = EnchantPara, title = "enchant.status" }
-        EnchantWeaponDropdown = Tabs.Extra:AddDropdown("enchant.weapon", {
+        local ESec1 = Tabs.Enchant:AddSection(EMsg("Weapon and scroll", "Arma y pergamino"))
+        EnchantWeaponDropdown = ESec1:AddDropdown("enchant.weapon", {
             Title = T("enchant.weapon"),
             Description = T("enchant.weapon.desc"),
             Values = EListWeapons(),
@@ -6869,7 +7041,7 @@ do
                 EnchantWeaponDropdown:SetValue(_G.EnchantWeapon)
             end)
         end
-        local EnchantRefreshButton = Tabs.Extra:AddButton({
+        local EnchantRefreshButton = ESec1:AddButton({
             Title = T("enchant.refresh"),
             Callback = function()
                 pcall(function()
@@ -6878,7 +7050,7 @@ do
             end,
         })
         ButtonKeys[#ButtonKeys + 1] = { element = EnchantRefreshButton, key = "enchant.refresh" }
-        Tabs.Extra:AddDropdown("enchant.scroll", {
+        ESec1:AddDropdown("enchant.scroll", {
             Title = T("enchant.scroll"),
             Description = "",
             Values = { "Common Scroll", "Rare Scroll", "Legendary Scroll", "Mythical Scroll" },
@@ -6887,6 +7059,44 @@ do
             Callback = function(Value)
                 _G.EnchantScroll = Value or "Rare Scroll"
                 SaveConfig()
+            end,
+        })
+        local ESec2 = Tabs.Enchant:AddSection(EMsg("Wanted enchants", "Enchants buscados"))
+        ESec2:AddInput("enchant.wanted", {
+            Title = T("enchant.wanted"),
+            Description = T("enchant.wanted.desc"),
+            Default = _G.EnchantWanted,
+            Placeholder = "Lucky:3, Siphon:2",
+            Finished = true,
+            Callback = function(Text)
+                _G.EnchantWanted = tostring(Text or "")
+                SaveConfig()
+            end,
+        })
+        ESec2:AddDropdown("enchant.mode", {
+            Title = T("enchant.mode"),
+            Description = T("enchant.mode.desc"),
+            Values = { "Any", "All" },
+            Default = _G.EnchantMode,
+            Multi = false,
+            Callback = function(Value)
+                _G.EnchantMode = Value or "Any"
+                SaveConfig()
+            end,
+        })
+        ESec2:AddInput("enchant.max", {
+            Title = T("enchant.max"),
+            Description = "",
+            Default = tostring(_G.EnchantMaxRolls or 0),
+            Placeholder = "0",
+            Numeric = true,
+            Finished = false,
+            Callback = function(Text)
+                local n = tonumber(Text)
+                if n and n >= 0 then
+                    _G.EnchantMaxRolls = math.floor(n)
+                    SaveConfig()
+                end
             end,
         })
         do
@@ -6899,7 +7109,7 @@ do
                     Fluent.Options["enchant.wanted"]:SetValue(text)
                 end)
             end
-            Tabs.Extra:AddDropdown("enchant.pick.level", {
+            ESec2:AddDropdown("enchant.pick.level", {
                 Title = EMsg("Level for the next enchant", "Nivel del siguiente enchant"),
                 Description = "",
                 Values = { "1", "2", "3", "4", "5" },
@@ -6909,7 +7119,7 @@ do
                     pickLevel = tonumber(Value) or 1
                 end,
             })
-            Tabs.Extra:AddDropdown("enchant.pick.name", {
+            ESec2:AddDropdown("enchant.pick.name", {
                 Title = EMsg("Add enchant to the list", "Agregar enchant a la lista"),
                 Description = EMsg("Picking one writes it in the box below", "Al elegir uno se escribe solo en el cuadro de abajo"),
                 Values = { "Sharp", "Natural", "Beast", "Siphon", "Lucky", "Masterpiece", "Rage", "Sharpshooter", "StrongGrip", "Unbreakable", "Unreal", "ReelBoost", "CalmingTechnique", "ConserveBait", "FishingRodProtector", "Burning", "Frozen", "Rot", "Storm", "CurseoftheReaper", "CurseoftheThief" },
@@ -6937,13 +7147,28 @@ do
                     end)
                 end,
             })
-            Tabs.Extra:AddButton({
+            ESec2:AddButton({
                 Title = EMsg("Clear wanted list", "Limpiar lista buscada"),
                 Callback = function()
                     setWanted("")
                 end,
             })
         end
+        local ESec3 = Tabs.Enchant:AddSection(EMsg("Auto enchant", "Auto enchant"))
+        EnchantToggle = ESec3:AddToggle("enchant.auto", {
+            Title = T("enchant.auto"),
+            Description = T("enchant.auto.desc"),
+            Default = false,
+            Callback = function(State)
+                _G.AutoEnchant = State
+                if State then
+                    RunEnchant()
+                else
+                    EnchantRun = EnchantRun + 1
+                end
+            end,
+        })
+        local ESec4 = Tabs.Enchant:AddSection(EMsg("Overlay", "Pantalla"))
         do
             -- Pantalla extra: muestra los enchants de todas tus armas (usa "Check", no gasta pergaminos)
             local Players = game:GetService("Players")
@@ -7129,7 +7354,7 @@ do
                 end)
             end
 
-            Tabs.Extra:AddToggle("enchant.overlay", {
+            ESec4:AddToggle("enchant.overlay", {
                 Title = EMsg("Enchants overlay", "Pantalla de enchants"),
                 Description = EMsg("Floating panel with your weapons' enchants, no need to open menus",
                     "Panel flotante con los enchants de tus armas, sin abrir menús"),
@@ -7148,56 +7373,6 @@ do
                 startOverlay()
             end
         end
-        Tabs.Extra:AddInput("enchant.wanted", {
-            Title = T("enchant.wanted"),
-            Description = T("enchant.wanted.desc"),
-            Default = _G.EnchantWanted,
-            Placeholder = "Lucky:3, Siphon:2",
-            Finished = true,
-            Callback = function(Text)
-                _G.EnchantWanted = tostring(Text or "")
-                SaveConfig()
-            end,
-        })
-        Tabs.Extra:AddDropdown("enchant.mode", {
-            Title = T("enchant.mode"),
-            Description = T("enchant.mode.desc"),
-            Values = { "Any", "All" },
-            Default = _G.EnchantMode,
-            Multi = false,
-            Callback = function(Value)
-                _G.EnchantMode = Value or "Any"
-                SaveConfig()
-            end,
-        })
-        Tabs.Extra:AddInput("enchant.max", {
-            Title = T("enchant.max"),
-            Description = "",
-            Default = tostring(_G.EnchantMaxRolls or 0),
-            Placeholder = "0",
-            Numeric = true,
-            Finished = false,
-            Callback = function(Text)
-                local n = tonumber(Text)
-                if n and n >= 0 then
-                    _G.EnchantMaxRolls = math.floor(n)
-                    SaveConfig()
-                end
-            end,
-        })
-        EnchantToggle = Tabs.Extra:AddToggle("enchant.auto", {
-            Title = T("enchant.auto"),
-            Description = T("enchant.auto.desc"),
-            Default = false,
-            Callback = function(State)
-                _G.AutoEnchant = State
-                if State then
-                    RunEnchant()
-                else
-                    EnchantRun = EnchantRun + 1
-                end
-            end,
-        })
     end
     local ResetButton = Tabs.Extra:AddButton({
         Title = T("reset.data"),
