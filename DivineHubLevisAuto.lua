@@ -302,6 +302,8 @@ if _G.WebhookSendLeviathan == nil then _G.WebhookSendLeviathan = false end
 if _G.WebhookSendHeartSpawn == nil then _G.WebhookSendHeartSpawn = false end
 if _G.WebhookSendHeartGot == nil then _G.WebhookSendHeartGot = false end
 if _G.WebhookSendLowPlayers == nil then _G.WebhookSendLowPlayers = false end
+if _G.WebhookSendStats == nil then _G.WebhookSendStats = false end
+if _G.AutoTeamMarines == nil then _G.AutoTeamMarines = true end
 local Character = LocalPlayer.Character
 local HD = Character and Character:FindFirstChild("Humanoid")
 local HRP = Character and Character:FindFirstChild("HumanoidRootPart")
@@ -614,6 +616,8 @@ local ConfigKeys = {
     "WebhookSendHeartSpawn",
     "WebhookSendHeartGot",
     "WebhookSendLowPlayers",
+    "WebhookSendStats",
+    "AutoTeamMarines",
     "ShowInfoUI",
 }
 local function EnsureConfigFolder()
@@ -4106,6 +4110,9 @@ local function HeartFinishPhase()
         end
         if HeartGone then
             HeartLockDone = true
+            if Returned then
+                pcall(function() if _G.RJR_StatHeart then _G.RJR_StatHeart() end end)
+            end
             SetStatus("El corazón desapareció: voy al muelle a comprar barco")
             break
         end
@@ -4256,6 +4263,11 @@ local function CaptainHuntPhase()
         SetStatus("La caza terminó con error: reinicio")
         return
     end
+    pcall(function()
+        if HuntStart and _G.RJR_Stats then
+            table.insert(_G.RJR_Stats.searches, os.clock() - HuntStart)
+        end
+    end)
     HuntStart = nil
     if not Unseat() then
         SetStatus("No pude bajarme: reintento")
@@ -4268,6 +4280,7 @@ local function CaptainHuntPhase()
         return
     end
     SetStatus("Leviathan derrotado")
+    pcall(function() if _G.RJR_StatKill then _G.RJR_StatKill() end end)
     if _G.AutoLeviathanFull and not GetOwnBoat() then
         BuyOwnBoat()
         local BoatWaitStart = os.clock()
@@ -4759,6 +4772,15 @@ local function BuildInfoUIContent()
     else
         lines[#lines + 1] = T("target.heart") .. ": " .. T("target.not.spawned")
     end
+    pcall(function()
+        if _G.RJR_StatFrozenTick then
+            _G.RJR_StatFrozenTick()
+            lines[#lines + 1] = "━━━━━━━━━━━━━━━━"
+            for _, l in ipairs(_G.RJR_StatPairs()) do
+                lines[#lines + 1] = l
+            end
+        end
+    end)
     return table.concat(lines, "\n")
 end
 local function CreateInfoUI()
@@ -5391,6 +5413,126 @@ local CraftQualityList = {
     { Key = "MythicalScroll", Label = "Mythical Scroll" },
 }
 local CraftRecipesCache = nil
+-- ===== Estadisticas de la sesion =====
+if not _G.RJR_Stats then
+    local st = { start = os.clock(), kills = 0, hearts = 0, frozen = 0, searches = {},
+        lastFrozenAt = nil, frozenNow = false, tot = { kills = 0, hearts = 0, frozen = 0 } }
+    pcall(function()
+        if isfile and isfile("LeviStats.json") then
+            local d = game:GetService("HttpService"):JSONDecode(readfile("LeviStats.json"))
+            if type(d) == "table" then
+                st.tot = { kills = tonumber(d.kills) or 0, hearts = tonumber(d.hearts) or 0, frozen = tonumber(d.frozen) or 0 }
+            end
+        end
+    end)
+    _G.RJR_Stats = st
+end
+_G.RJR_StatSave = function()
+    pcall(function()
+        if writefile then
+            writefile("LeviStats.json", game:GetService("HttpService"):JSONEncode(_G.RJR_Stats.tot))
+        end
+    end)
+end
+_G.RJR_FmtTime = function(sec)
+    sec = math.floor(sec)
+    local h, m, sc = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
+    if h > 0 then
+        return h .. "h " .. m .. "m"
+    elseif m > 0 then
+        return m .. "m " .. sc .. "s"
+    end
+    return sc .. "s"
+end
+_G.RJR_StatFrozenTick = function()
+    local st = _G.RJR_Stats
+    local found = false
+    pcall(function()
+        for _, root in ipairs({ workspace:FindFirstChild("Map"), workspace:FindFirstChild("WorldOrigin") }) do
+            if root then
+                for _, o in ipairs(root:GetChildren()) do
+                    local n = o.Name:lower()
+                    if n:find("frozen", 1, true) and not n:find("heart", 1, true) then
+                        found = true
+                        break
+                    end
+                end
+            end
+            if found then break end
+        end
+    end)
+    if found and not st.frozenNow then
+        st.frozen = st.frozen + 1
+        st.tot.frozen = st.tot.frozen + 1
+        _G.RJR_StatSave()
+    end
+    if found then
+        st.lastFrozenAt = os.clock()
+    end
+    st.frozenNow = found
+end
+_G.RJR_StatPairs = function()
+    local st = _G.RJR_Stats
+    local es = ((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es"
+    local el = os.clock() - st.start
+    local avg = 0
+    for _, v in ipairs(st.searches) do avg = avg + v end
+    avg = (#st.searches > 0) and (avg / #st.searches) or nil
+    local perHour = (el > 60) and (st.kills / (el / 3600)) or nil
+    local out = {}
+    out[#out + 1] = (es and "Sesión" or "Session") .. ": " .. _G.RJR_FmtTime(el)
+    out[#out + 1] = "Leviathans (" .. (es and "sesión / total" or "session / total") .. "): " .. st.kills .. " / " .. st.tot.kills
+    out[#out + 1] = (es and "Corazones entregados" or "Hearts delivered") .. ": " .. st.hearts .. " / " .. st.tot.hearts
+    out[#out + 1] = (es and "Búsqueda media" or "Avg search") .. ": " .. (avg and _G.RJR_FmtTime(avg) or "-")
+    out[#out + 1] = (es and "Leviathans por hora" or "Leviathans per hour") .. ": " .. (perHour and string.format("%.1f", perHour) or "-")
+    out[#out + 1] = "Frozen Dimension (" .. (es and "vistas" or "seen") .. "): " .. st.frozen
+        .. (st.lastFrozenAt and ((es and " | última hace " or " | last ") .. _G.RJR_FmtTime(os.clock() - st.lastFrozenAt)) or "")
+    return out
+end
+_G.RJR_StatSend = function(title)
+    pcall(function()
+        if _G.HubSendWebhook then
+            _G.HubSendWebhook("stats", table.concat(_G.RJR_StatPairs(), "\n"), title)
+        end
+    end)
+end
+_G.RJR_StatKill = function()
+    local st = _G.RJR_Stats
+    st.kills = st.kills + 1
+    st.tot.kills = st.tot.kills + 1
+    _G.RJR_StatSave()
+    _G.RJR_StatSend("Leviathan derrotado")
+end
+_G.RJR_StatHeart = function()
+    local st = _G.RJR_Stats
+    st.hearts = st.hearts + 1
+    st.tot.hearts = st.tot.hearts + 1
+    _G.RJR_StatSave()
+    _G.RJR_StatSend("Corazón entregado")
+end
+
+-- ===== Elegir equipo Marines automaticamente (cada jugador, con su propio hub) =====
+task.spawn(function()
+    if not _G.AutoTeamMarines then
+        return
+    end
+    pcall(function()
+        local lp = game:GetService("Players").LocalPlayer
+        local pg = lp:WaitForChild("PlayerGui")
+        local gui = pg:WaitForChild("Main (minimal)", 20)
+        if not gui then
+            return
+        end
+        local btn = gui:WaitForChild("ChooseTeam", 10):WaitForChild("Container", 10)
+            :WaitForChild("Marines", 10):WaitForChild("Frame", 10):WaitForChild("TextButton", 10)
+        local t0 = os.clock()
+        repeat
+            task.wait()
+            pcall(firesignal, btn.Activated)
+        until not pg:FindFirstChild("Main (minimal)") or os.clock() - t0 > 20
+    end)
+end)
+
 local function GetCraftRecipes()
     if not CraftRecipesCache then
         local ok, r = pcall(function()
@@ -6456,6 +6598,17 @@ do
             SaveConfig()
         end,
     })
+    Tabs.Extra:AddToggle("team.marines", {
+        Title = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
+            and "Elegir equipo Marines automáticamente" or "Auto Pick Marines Team",
+        Description = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
+            and "Al entrar al juego; cada jugador lo hace con su propio hub" or "On joining; each player does it with their own hub",
+        Default = _G.AutoTeamMarines,
+        Callback = function(State)
+            _G.AutoTeamMarines = State
+            SaveConfig()
+        end,
+    })
     Tabs.Extra:AddToggle("craft.roll", {
         Title = T("craft.roll"),
         Description = "",
@@ -7349,6 +7502,22 @@ do
         Default = _G.WebhookSendLowPlayers,
         Callback = function(State)
             _G.WebhookSendLowPlayers = State
+            SaveConfig()
+        end,
+    })
+    _G.HubSendWebhook = function(kind, content, title)
+        if not (_G.AutoWebhook and _G.WebhookURL and _G.WebhookURL ~= "") then return end
+        if kind == "stats" and not _G.WebhookSendStats then return end
+        SendWebhookUI(content, title)
+    end
+    Tabs.Webhook:AddToggle("webhook.send.stats", {
+        Title = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
+            and "Enviar estadísticas al derrotar Leviathan" or "Send Stats On Leviathan Kill",
+        Description = (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es")
+            and "Sesión, totales, búsqueda media y Frozen vistas" or "Session, totals, avg search and Frozen seen",
+        Default = _G.WebhookSendStats,
+        Callback = function(State)
+            _G.WebhookSendStats = State
             SaveConfig()
         end,
     })
