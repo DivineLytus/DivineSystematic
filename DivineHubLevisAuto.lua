@@ -278,6 +278,8 @@ if _G.PlayerTweenSpeed == nil then _G.PlayerTweenSpeed = 275 end
 if _G.AutoCraftScrolls == nil then _G.AutoCraftScrolls = false end
 if _G.AutoCraftCombo == nil then _G.AutoCraftCombo = false end
 if _G.EnchantOverlay == nil then _G.EnchantOverlay = false end
+if _G.NeedyOnly == nil then _G.NeedyOnly = false end
+if _G.NeedyMaterials == nil then _G.NeedyMaterials = "" end
 if _G.CraftQuality == nil then _G.CraftQuality = "None" end
 if _G.AutoRandomFruit == nil then _G.AutoRandomFruit = false end
 if _G.AutoStoreFruits == nil then _G.AutoStoreFruits = false end
@@ -594,6 +596,8 @@ local ConfigKeys = {
     "AutoRandomFruit",
     "AutoCraftCombo",
     "EnchantOverlay",
+    "NeedyOnly",
+    "NeedyMaterials",
     "AutoStoreFruits",
     "EnchantWeapon",
     "EnchantScroll",
@@ -3827,7 +3831,10 @@ local function WaitForTeammates(boat, DriverSeat, ShouldStop, FightEvents, NoReb
         else
             FarStart = nil
         end
-        local Mob, Root, Skill = SeaAPI.Sea_Mob()
+        local Mob, Root, Skill = nil, nil, false
+        if _G.RJR_NeedyAllows() then
+            Mob, Root, Skill = SeaAPI.Sea_Mob()
+        end
         if FightEvents and Mob and Root then
             SetStatus("Mientras espero, farmeo: " .. Mob.Name)
             if not Unseat() then
@@ -3958,7 +3965,11 @@ local function CaptainFarmPhase()
         end
         if os.clock() - LastMobCheck >= 0.2 then
             LastMobCheck = os.clock()
-            Mob, Root, Skill = SeaAPI.Sea_Mob(1500, Fought)
+            if _G.RJR_NeedyAllows() then
+                Mob, Root, Skill = SeaAPI.Sea_Mob(1500, Fought)
+            else
+                Mob, Root, Skill = nil, nil, false
+            end
         end
         if Mob and Root then
             SetStatus("Farmeo marino: peleando a pie")
@@ -4015,6 +4026,7 @@ local function HeartFinishPhase()
     end
     local Grabbed = false
     local HookTry = 0
+    local HookT0 = os.clock()
     while _G.AutoLeviathanFull and not Grabbed do
         local MapR = workspace:FindFirstChild("Map")
         if not (MapR and MapR:FindFirstChild("FrozenHeart")) then
@@ -4037,6 +4049,9 @@ local function HeartFinishPhase()
             task.wait(1)
         end
     end
+    print(("[Heart] %s en %.1fs (%d intentos) | desde que apareció: %.1fs"):format(
+        Grabbed and "enganchado" or "NO enganchado", os.clock() - HookT0, HookTry,
+        os.clock() - (_G.RJR_HeartAppearedAt or HookT0)))
     if not Grabbed then
         return
     end
@@ -4207,7 +4222,7 @@ local function CaptainHuntPhase()
                 SetStatus("Buscando al Leviathan: sigo navegando")
             end
         end
-        if _G.HuntFightEvents and os.clock() - LastMobCheck >= 0.5 then
+        if _G.HuntFightEvents and os.clock() - LastMobCheck >= 0.5 and _G.RJR_NeedyAllows() then
             LastMobCheck = os.clock()
             local Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
             if Mob and Root then
@@ -4278,6 +4293,7 @@ local function CaptainHuntPhase()
     while _G.AutoLeviathanFull and os.clock() - HeartStart < 900 do
         local Map = workspace:FindFirstChild("Map")
         if Map and Map:FindFirstChild("FrozenHeart") then
+            _G.RJR_HeartAppearedAt = os.clock()
             SetStatus("El corazón apareció: engancho en 20 s")
             break
         end
@@ -4286,9 +4302,20 @@ local function CaptainHuntPhase()
     end
     local PostHeartStart = os.clock()
     while _G.AutoLeviathanFull and os.clock() - PostHeartStart < 25 do
-        SetStatus("El corazón apareció: engancho en 25 s (llevo " .. math.floor(os.clock() - PostHeartStart) .. " s)")
-        task.wait(0.5)
+        local Elapsed = os.clock() - PostHeartStart
+        local MapH = workspace:FindFirstChild("Map")
+        if not (MapH and MapH:FindFirstChild("FrozenHeart")) then
+            break
+        end
+        -- el corazón dura ~1 min: salgo en cuanto el barco está listo (mínimo 3 s)
+        if Elapsed >= 3 and GetOwnBoat() then
+            break
+        end
+        SetStatus("El corazón apareció: engancho en cuanto el barco esté listo (llevo " .. math.floor(Elapsed) .. " s)")
+        task.wait(0.25)
     end
+    print(("[Heart] espera previa %.1fs | desde que apareció el corazón: %.1fs"):format(
+        os.clock() - PostHeartStart, os.clock() - (_G.RJR_HeartAppearedAt or PostHeartStart)))
     HeartFinishPhase()
 end
 local CaptainRunning = false
@@ -4582,7 +4609,10 @@ local function StartFollower()
                             end)
                         end
                     else
-                        local Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
+                        local Mob, Root, Skill = nil, nil, false
+                        if _G.RJR_NeedyAllows() then
+                            Mob, Root, Skill = SeaAPI.Sea_Mob(5000)
+                        end
                         if Mob and Root then
                             SeaAPI.FightSeaEvent(Mob, Root, Skill, CaptainBackOnBoat)
                         else
@@ -5375,6 +5405,68 @@ local CraftQualityList = {
     { Key = "MythicalScroll", Label = "Mythical Scroll" },
 }
 local CraftRecipesCache = nil
+_G.RJR_MatCache = { at = -1e9, mats = nil }
+_G.RJR_ReadMaterials = function(force)
+    local c = _G.RJR_MatCache
+    if not force and c.mats and os.clock() - c.at < 10 then
+        return c.mats
+    end
+    local mats, got = {}, false
+    local function norm(n)
+        return (string.lower(tostring(n)):gsub("%s", ""))
+    end
+    pcall(function()
+        local CF = Leviathan_CommF()
+        local inv = CF and CF:InvokeServer("getInventory")
+        if type(inv) == "table" then
+            for _, it in pairs(inv) do
+                if type(it) == "table" and it.Name and it.Count then
+                    mats[norm(it.Name)] = tonumber(it.Count) or 0
+                    got = true
+                end
+            end
+        end
+    end)
+    pcall(function()
+        local Etc = GetCraftData()
+        if type(Etc) == "table" then
+            for k, v in pairs(Etc) do
+                if type(v) == "number" and mats[norm(k)] == nil then
+                    mats[norm(k)] = v
+                    got = true
+                end
+            end
+        end
+    end)
+    if not got then
+        return c.mats -- no pude leer: devuelvo lo ultimo conocido (o nil)
+    end
+    c.at, c.mats = os.clock(), mats
+    return mats
+end
+-- true = este jugador puede pelear eventos (le faltan materiales o no hay filtro)
+_G.RJR_NeedyAllows = function()
+    local list = _G.NeedyMaterials
+    if not _G.NeedyOnly or type(list) ~= "string" or list == "" then
+        return true
+    end
+    local mats = _G.RJR_ReadMaterials()
+    if not mats then
+        return true
+    end
+    local any = false
+    for entry in string.gmatch(list, "[^,;]+") do
+        local name, goal = entry:match("^%s*(.-)%s*:%s*(%d+)%s*$")
+        if name and name ~= "" then
+            any = true
+            local have = mats[(string.lower(name):gsub("%s", ""))] or 0
+            if have < tonumber(goal) then
+                return true
+            end
+        end
+    end
+    return not any
+end
 local function GetCraftRecipes()
     if not CraftRecipesCache then
         local ok, r = pcall(function()
@@ -6440,6 +6532,50 @@ do
             SaveConfig()
         end,
     })
+    do
+        local function NMsg(en, es)
+            return (((_G.RJR_LanguageCode and _G.RJR_LanguageCode()) or "en") == "es") and es or en
+        end
+        Tabs.Extra:AddToggle("needy.only", {
+            Title = NMsg("Fight events only if I need materials", "Pelear eventos solo si necesito materiales"),
+            Description = NMsg("Skips sharks/piranhas/etc. once you reach every goal in the list below",
+                "Si ya llegaste a todas las metas de la lista, no peleas tiburones, pirañas ni demás eventos"),
+            Default = _G.NeedyOnly,
+            Callback = function(State)
+                _G.NeedyOnly = State
+                SaveConfig()
+            end,
+        })
+        Tabs.Extra:AddInput("needy.list", {
+            Title = NMsg("Material goals", "Metas de materiales"),
+            Description = NMsg("Format: Name:Amount, Name:Amount (e.g. SharkTooth:50)", "Formato: Nombre:Cantidad, Nombre:Cantidad (ej. SharkTooth:50)"),
+            Default = _G.NeedyMaterials,
+            Placeholder = "SharkTooth:50, FishTail:30",
+            Numeric = false,
+            Finished = true,
+            Callback = function(Text)
+                _G.NeedyMaterials = tostring(Text or "")
+                SaveConfig()
+            end,
+        })
+        Tabs.Extra:AddButton({
+            Title = NMsg("Copy my materials", "Copiar mis materiales"),
+            Callback = function()
+                local mats = _G.RJR_ReadMaterials(true)
+                if not mats then
+                    SendNotify("Materiales", NMsg("Could not read inventory", "No pude leer el inventario"))
+                    return
+                end
+                local lines = {}
+                for k, v in pairs(mats) do
+                    lines[#lines + 1] = k .. " = " .. v
+                end
+                table.sort(lines)
+                pcall(setclipboard, table.concat(lines, "\n"))
+                SendNotify("Materiales", NMsg("Copied ", "Copiados ") .. #lines)
+            end,
+        })
+    end
     Tabs.Extra:AddToggle("craft.roll", {
         Title = T("craft.roll"),
         Description = "",
